@@ -1,0 +1,43 @@
+#!/bin/zsh -f
+# Host build for an existing compiler, or an isolated one-build download.
+emulate -LR zsh
+setopt errexit nounset pipefail
+umask 077
+root=${0:A:h:h}
+cd "$root"
+apply=no tools=no unlink=no
+for arg in "$@"; do
+  case $arg in
+    --apply) apply=yes ;;
+    --tools) tools=yes ;;
+    --unlink) unlink=yes ;;
+    --preview) ;;
+    --help|-h) print "Usage: bin/install [--tools] [--unlink] [--apply]"; exit 0 ;;
+    *) print -u2 'Usage: bin/install [--tools] [--unlink] [--apply]'; exit 2 ;;
+  esac
+done
+[[ $HOME == /* && $HOME != / && ${HOME:A} == $HOME && -d $HOME ]] || exit 1
+dest=$HOME/.local/bin
+for dir in "$HOME/.local" "$dest" "$root/.build" "$root/.build/blood-bin"; do
+  [[ ! -L $dir && ( ! -e $dir || -d $dir ) ]] || { print -u2 "Unsafe directory: $dir"; exit 1; }
+done
+sources=(bin/blood-reconcile bin/blood-project-candidate bin/blood-toolchain)
+if [[ $tools == yes ]]; then
+  for name in blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm bbat bfzf bsed bwc bmd bhash bbench bsqlite blood-sd blood-loc; do
+    sources+=(".build/blood-bin/$name")
+  done
+fi
+links() { python3 -I -B "$root/lib/command_links.py" "$1" "${sources[@]}"; }
+if [[ $unlink == yes ]]; then
+  links unlink-preview
+  if [[ $apply == yes ]]; then links unlink; else print 'Preview only. Add --apply to remove these command links.'; fi
+  exit 0
+fi
+print 'Build the release reporter with the pinned compiler (download it for this build if missing).'
+if [[ $tools == yes ]]; then print 'Build and test the 21 CLI utilities from the verified upstream revision.'; fi
+links preview
+if [[ $apply != yes ]]; then print 'Preview only. Add --apply to install.'; exit 0; fi
+bin/with-blood bin/build-core
+if [[ $tools == yes ]]; then bin/with-blood bin/build-blood-tools; fi
+links link
+print 'Ready. Add ~/.local/bin to PATH and run blood-reconcile --preview.'

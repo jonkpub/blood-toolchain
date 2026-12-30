@@ -1,0 +1,6 @@
+Package {
+    name: "release"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    entry: "release.main"
+}

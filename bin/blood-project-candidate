@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(python3 -I -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True).parents[1])' "$0")
+exec python3 -I -B -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("blood_project_candidate", run_name="__main__")' "$root/environments" "$@"

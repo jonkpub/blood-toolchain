@@ -1,0 +1,13 @@
+namespace release
+
+// Normalized facts only. The host owns network access and file publication.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 7 {
+        std.sys.Stdio.eprintln("usage: blood-context PIN INSTALLED SKILL LATEST REVISION PROJECT PREVIOUS")
+        return 2
+    }
+    std.sys.Stdio.write_out(blood_release_context(
+        args[0], args[1], args[2], args[3], args[4], args[5], args[6]))?
+    0
+}

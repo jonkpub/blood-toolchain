@@ -1,0 +1,12 @@
+#!/bin/zsh -f
+# Explicit provider for the optional workstation integration.
+emulate -LR zsh
+setopt errexit nounset pipefail
+root=${0:A:h:h}
+[[ $# == 1 ]] || { print -u2 'Usage: blood-toolchain --report|--build-tools|--shell'; exit 2; }
+case $1 in
+  --shell) print -r -- "$root/shell" ;;
+  --report) exec /bin/bash "$root/shell/blood.sh" --report "$root/shell" ;;
+  --build-tools) exec "$root/bin/install" --tools --apply ;;
+  *) exit 2 ;;
+esac
