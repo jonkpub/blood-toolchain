@@ -1,19 +1,20 @@
 #!/bin/zsh -f
-# Host build for an existing compiler, or an isolated one-build download.
+# Host build for an existing compiler, or a verified archive.
 emulate -LR zsh
 setopt errexit nounset pipefail
 umask 077
 root=${0:A:h:h}
 cd "$root"
-apply=no tools=no unlink=no
+apply=no tools=no unlink=no prebuilt=no
 for arg in "$@"; do
   case $arg in
     --apply) apply=yes ;;
     --tools) tools=yes ;;
+    --prebuilt) prebuilt=yes ;;
     --unlink) unlink=yes ;;
     --preview) ;;
-    --help|-h) print "Usage: bin/install [--tools] [--unlink] [--apply]"; exit 0 ;;
-    *) print -u2 'Usage: bin/install [--tools] [--unlink] [--apply]'; exit 2 ;;
+    --help|-h) print "Usage: bin/install [--tools] [--prebuilt|--unlink] [--apply]"; exit 0 ;;
+    *) print -u2 'Usage: bin/install [--tools] [--prebuilt|--unlink] [--apply]'; exit 2 ;;
   esac
 done
 [[ $HOME == /* && $HOME != / && ${HOME:A} == $HOME && -d $HOME ]] || exit 1
@@ -29,15 +30,31 @@ if [[ $tools == yes ]]; then
 fi
 links() { python3 -I -B "$root/lib/command_links.py" "$1" "${sources[@]}"; }
 if [[ $unlink == yes ]]; then
+  [[ $prebuilt == no ]] || exit 2
   links unlink-preview
   if [[ $apply == yes ]]; then links unlink; else print 'Preview only. Add --apply to remove these command links.'; fi
   exit 0
 fi
-print 'Build the release reporter with the pinned compiler (download it for this build if missing).'
-if [[ $tools == yes ]]; then print 'Build and test the 21 CLI utilities from the verified upstream revision.'; fi
+if [[ $prebuilt == yes ]]; then
+  python3 -I lib/native_package.py --verify
+  print 'Use the verified native package without compiling.'
+else
+  print 'Build the release reporter with the pinned compiler (reuse its verified archive if missing).'
+  if [[ $tools == yes ]]; then print 'Build and test the 21 CLI utilities from the verified upstream revision.'; fi
+fi
 links preview
 if [[ $apply != yes ]]; then print 'Preview only. Add --apply to install.'; exit 0; fi
-bin/with-blood bin/build-core
-if [[ $tools == yes ]]; then bin/with-blood bin/build-blood-tools; fi
+if [[ $prebuilt == no ]]; then
+  # Keep one verified compiler available for the reporter and the utilities.
+  bin/with-blood zsh -fe -c '
+    bin/build-core
+    if [[ $1 == yes ]]; then bin/build-blood-tools; fi
+  ' install "$tools"
+else
+  .build/blood-context pin compiler skill latest revision project previous >/dev/null
+  if [[ $tools == yes ]]; then
+    PATH="$root/.build/blood-bin:$PATH" bash environments/verify-blood-cli.sh
+  fi
+fi
 links link
 print 'Ready. Add ~/.local/bin to PATH and run blood-reconcile --preview.'

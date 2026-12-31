@@ -46,4 +46,7 @@ bin/with-blood --fetch bash -euo pipefail -c '
   [[ $(printf "x\ny\n" | bgrep -n "^y$") == "2:y" ]] || exit 1
   [[ $(printf "{\"v\":[2,3]}\n" | bjq -r ".v | add") == 5 ]] || exit 1
   bash environments/verify-blood-cli.sh
+  if [[ ${NATIVE_PACKAGE:-false} == true ]]; then
+    python3 -I lib/native_package.py --create "$RUNNER_TEMP/dist" "$(dirname "$(command -v blood)")"
+  fi
 ' _ "$expected"

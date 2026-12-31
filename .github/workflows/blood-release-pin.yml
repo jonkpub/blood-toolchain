@@ -1,8 +1,10 @@
 name: Blood compatibility
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
+    tags: ['v*']
   pull_request:
+    paths-ignore: [README.md, NOTICE.md, LICENSE, 'docs/**/*.md']
   workflow_dispatch:
     inputs:
       validate_only:
@@ -14,8 +16,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: blood-release-pin
-  cancel-in-progress: false
+  group: blood-pin-${{ github.event_name == 'pull_request' && github.ref || 'integration' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   validate:
     if: github.event_name != 'schedule' || vars.BLOOD_PIN_REFRESH == 'true'
@@ -26,9 +28,12 @@ jobs:
       base: ${{ steps.refresh.outputs.base }}
       expected: ${{ steps.refresh.outputs.expected }}
       check: ${{ steps.refresh.outputs.check }}
+      reporter: ${{ steps.refresh.outputs.reporter }}
+      package: ${{ steps.refresh.outputs.package }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          fetch-depth: 2
           ref: ${{ (github.event_name == 'pull_request' || github.event_name == 'push' || inputs.validate_only) && github.ref || 'refs/heads/dev' }}
           persist-credentials: false
       - name: Discover and pin stable release
@@ -47,6 +52,24 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == pull_request || "$VALIDATE_ONLY" == true ]]; then check=true; fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           echo "check=$check" >> "$GITHUB_OUTPUT"
+          # Reporter-only PRs need one compiler pass. Keep full candidate
+          # migration, sandbox and native checks for integration and releases.
+          reporter=false
+          if [[ $GITHUB_EVENT_NAME == pull_request ]] &&
+             git diff --no-renames --name-only -z HEAD^1 HEAD >"$RUNNER_TEMP/paths" &&
+             [[ -s $RUNNER_TEMP/paths ]]; then
+            reporter=true
+            while IFS= read -r -d '' path; do
+              case $path in
+                core/main.blood|core/blood_release.blood|README.md|docs/*.md) ;;
+                *) reporter=false; break ;;
+              esac
+            done <"$RUNNER_TEMP/paths"
+          fi
+          echo "reporter=$reporter" >> "$GITHUB_OUTPUT"
+          package=false
+          if [[ $check == true && $changed == false && $reporter == false ]]; then package=true; fi
+          echo "package=$package" >> "$GITHUB_OUTPUT"
         env:
           VALIDATE_ONLY: ${{ github.event_name == 'push' || inputs.validate_only }}
       - name: Install test tools
@@ -54,6 +77,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y zsh clang lld ripgrep perl pkg-config python3 sqlite3
       - name: Verified compiler, migration and test gates
         if: steps.refresh.outputs.check == 'true'
+        env:
+          REPORTER_ONLY: ${{ steps.refresh.outputs.reporter }}
+          NATIVE_PACKAGE: ${{ steps.refresh.outputs.package }}
+          BLOOD_CPU: generic
         run: |
           old=$(git show HEAD:core/SHA256SUMS | sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p')
           new=$(sed -n 's/.*blood-\([0-9.]*\)-linux-x86_64.tar.gz/\1/p' core/SHA256SUMS)
@@ -65,15 +92,21 @@ jobs:
               (cd core; blood rewrite --to "$NEW_BLOOD" --from "$OLD_BLOOD" --apply --allow-dirty)
             fi
             bin/build-core
-            bin/build-blood-tools
+            if [[ $REPORTER_ONLY == false ]]; then bin/build-blood-tools; fi
+            if [[ $NATIVE_PACKAGE == true ]]; then
+              python3 -I lib/native_package.py --create "$RUNNER_TEMP/dist" "$(dirname "$(command -v blood)")"
+            fi
           '
       - name: Check reconciliation, private files and compiler upgrades
         if: steps.refresh.outputs.check == 'true'
         run: |
           python3 -m unittest discover -s environments
-          export PATH="$PWD/.build/blood-bin:$PATH"
-          bash environments/verify-blood-cli.sh
-          bin/install --tools
+          bash environments/test-compiler-cache.sh
+          if [[ "${{ steps.refresh.outputs.reporter }}" == false ]]; then
+            export PATH="$PWD/.build/blood-bin:$PATH"
+            bash environments/verify-blood-cli.sh
+            bin/install --tools
+          fi
           python3 - <<'PY'
           import sys, subprocess
           sys.path.insert(0,"environments")
@@ -86,14 +119,53 @@ jobs:
           git diff --check
           git diff --binary > "$RUNNER_TEMP/blood-pin.patch"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: steps.refresh.outputs.check == 'true'
+        if: steps.refresh.outputs.check == 'true' && steps.refresh.outputs.reporter == 'false'
         with:
           name: verified-blood-pin
           path: ${{ runner.temp }}/blood-pin.patch
           retention-days: 1
+      - name: Rehearse command installation from the native package
+        if: steps.refresh.outputs.package == 'true'
+        run: bash environments/test-native-package.sh "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.refresh.outputs.package == 'true'
+        with:
+          name: blood-toolchain-linux-x86_64
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 14
+  linux-arm64:
+    needs: validate
+    if: needs.validate.outputs.package == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.validate.outputs.base }}
+          persist-credentials: false
+      - name: Build and verify Linux ARM64
+        env:
+          BLOOD_CPU: generic
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh clang lld perl pkg-config python3 sqlite3
+          bin/with-blood --fetch bash -euo pipefail -c '
+            bin/build-core
+            bin/build-blood-tools
+            python3 -I lib/native_package.py --create "$RUNNER_TEMP/dist" "$(dirname "$(command -v blood)")"
+          '
+      - name: Rehearse command installation from the native package
+        run: bash environments/test-native-package.sh "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: blood-toolchain-linux-arm64
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 14
   project-sandbox:
     needs: validate
-    if: needs.validate.outputs.check == 'true'
+    if: needs.validate.outputs.check == 'true' && needs.validate.outputs.reporter == 'false'
     # Temporary GitHub-hosted VM compatibility gate. Ubuntu 24.04's stock
     # bwrap profile refused loopback setup; never relax host policies.
     # Replace this before the documented April 2027 hosted 22.04 retirement.
@@ -171,7 +243,7 @@ jobs:
           BLOOD_CANDIDATE_ARCHIVE="$work/$archive" BLOOD_CANDIDATE_SCRATCH="$work" python3 -m unittest discover -s environments -p test_blood_project_candidate.py
   clean-home:
     needs: validate
-    if: needs.validate.outputs.check == 'true'
+    if: needs.validate.outputs.check == 'true' && needs.validate.outputs.reporter == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -192,7 +264,7 @@ jobs:
           bash environments/test-clean-home.sh "$EXPECTED" "$RUNNER_TEMP/blood-pin.patch"
   macos-stack:
     needs: validate
-    if: needs.validate.outputs.check == 'true'
+    if: needs.validate.outputs.check == 'true' && needs.validate.outputs.reporter == 'false'
     runs-on: macos-26
     timeout-minutes: 35
     steps:
@@ -206,6 +278,7 @@ jobs:
           path: ${{ runner.temp }}
       - name: Build and test actual candidate using Thorn
         env:
+          NATIVE_PACKAGE: ${{ needs.validate.outputs.package }}
           EXPECTED: ${{ needs.validate.outputs.expected }}
         run: |
           test -f "$RUNNER_TEMP/blood-pin.patch"
@@ -214,6 +287,16 @@ jobs:
             git apply "$RUNNER_TEMP/blood-pin.patch"
           fi
           bash environments/test-macos-blood-stack.sh "$EXPECTED"
+      - name: Rehearse command installation from the native package
+        if: needs.validate.outputs.package == 'true'
+        run: bash environments/test-native-package.sh "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: needs.validate.outputs.package == 'true'
+        with:
+          name: blood-toolchain-macos-arm64
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 14
   publish:
     needs: [validate, project-sandbox, clean-home, macos-stack]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && needs.validate.outputs.changed == 'true' && needs.project-sandbox.result == 'success' && needs.clean-home.result == 'success' && needs.macos-stack.result == 'success'

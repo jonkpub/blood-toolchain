@@ -2,6 +2,8 @@
 
 Compare the current stable Blood release with a compiler, its matching agent skill and a project's committed toolchain pin. Build the upstream CLI utilities, or prepare a migration patch in an isolated Linux environment. No desktop service, launcher or dotfiles checkout is required.
 
+A trusted [native package](#install-a-native-package) can install the reporter and utilities without a compiler.
+
 ## Install the reporter
 
 Use an ordinary user account on Apple Silicon macOS or glibc Linux (x86-64 or ARM64). You need Git, Zsh, Bash, Python 3.11+, curl, tar, `sha256sum` or `shasum`, Clang 16+ and a C toolchain. The repository pin is **0.0.28**.
@@ -15,7 +17,7 @@ export PATH="$HOME/.local/bin:$PATH"
 blood-reconcile --preview
 ```
 
-Preview is the default. Installation reuses a matching `blood` or downloads a checksum-verified compiler for the build only. It builds the report formatter in `.build/` and links `blood-reconcile`, `blood-project-candidate` and `blood-toolchain` into `~/.local/bin`. Keep the checkout in place. It leaves shell files and installed compilers alone. A conflicting command stops installation before a build.
+Preview is the default. Installation reuses a matching `blood` or extracts a verified release for the build. It builds the report formatter in `.build/` and links `blood-reconcile`, `blood-project-candidate` and `blood-toolchain` into `~/.local/bin`. Keep the checkout in place. It leaves shell files and installed compilers alone. A conflicting command stops installation before a build.
 
 - `blood-reconcile --preview` fetches upstream release metadata and compares it with the local pin, active compiler and skill. An unverified lookup returns a nonzero status.
 - `blood-reconcile --refresh` writes a managed, private `~/.local/share/workstation/BLOOD_CONTEXT.md`. An unrelated file is preserved. Existing workstation installations use this path.
@@ -36,6 +38,61 @@ The build checks the upstream release commit, exports only the selected packages
 The 21 commands are `blood-tools`, `bgrep`, `bfd`, `bdu`, `bjq`, `bawk`, `bdiff`, `bsort`, `bcsv`, `btoml`, `bpm`, `bbat`, `bfzf`, `bsed`, `bwc`, `bmd`, `bhash`, `bbench`, `bsqlite`, `blood-sd` and `blood-loc`. Use the system checksum tools for release verification. For interactive Bash or Zsh, source `shell/blood.sh` with the absolute `shell` directory as its first argument. Only seven aliases are considered and each requires a functional check. `BLOOD_SHIM_OFF=1` disables them.
 
 To remove these command links, preview `bin/install --tools --unlink`, then add `--apply`. Without `--tools`, only the reporter commands are selected. Unlinking preserves build outputs, reports and compiler generations.
+
+## After an edit
+
+Run `bin/with-blood bin/build-core` for reporter changes. Leave the utilities
+alone unless their own inputs changed. `bin/build-blood-tools` checks the
+release pin, compiler, platform, recipe and each installed binary. It reuses
+a matching set after running the CLI checks. A missing or damaged host-built
+tool is rebuilt individually. The Thorn recipe builds all tools together on
+Apple Silicon or Linux x86-64. `--force` or a `BLOOD_STD_STORE` override
+requests a fresh set. A failed compile or smoke test leaves existing tools
+in place.
+
+When the pinned compiler is missing from PATH, the build shares a release
+archive in `${XDG_CACHE_HOME:-$HOME/.cache}/jonkpub/blood` with Workstation.
+Each extraction checks a private copy against `core/SHA256SUMS`. Use
+`bin/with-blood --fetch bin/build-core` for an isolated download. If the
+cached file fails verification, inspect it before removing that archive.
+
+## Install a native package
+
+Download one `blood-toolchain-<target>` artifact from a **successful, trusted**
+[compatibility run](https://github.com/jonkpub/blood-toolchain/actions/workflows/blood-release-pin.yml).
+Full runs on committed pins build `macos-arm64`, `linux-x86_64` and `linux-arm64`.
+Reporter-only pull requests use the Linux reporter checks. CI artifacts expire
+after 14 days. Confirm the repository, workflow and revision first. These
+unsigned archives include the source, reporter, 21 utilities and notices.
+Keep normal OS security checks enabled. An adjacent checksum detects copying
+errors; verify the digest independently for third-party transfers.
+
+Unzip one artifact into an empty, user-owned local directory. From there:
+
+```sh
+(
+  set -eu
+  set -- blood-toolchain-*.tar.gz
+  test "$#" -eq 1
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c "$1.sha256"
+  else
+    shasum -a 256 -c "$1.sha256"
+  fi
+  tar -xzf "$1"
+  cd "${1%.tar.gz}"
+  bin/install --prebuilt --tools
+)
+```
+
+Review `.build/release.json` and run `bin/install --prebuilt --tools --apply`
+inside the extracted directory. Omit `--tools` for the reporter alone.
+The installer checks architecture, minimum macOS or glibc version and all
+program digests. It smoke-tests the chosen commands before linking them.
+Keep the directory in place. This path needs the usual runtime dependencies
+and no compiler. It leaves the active compiler, skill and shell settings
+alone. To switch versions, keep both directories, unlink the active version
+as above and run the other installer. Reverse those steps to roll back.
 
 ## Provision a Linux build environment
 

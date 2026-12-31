@@ -1,27 +1,76 @@
 #!/bin/zsh -f
-# Build just the official utility packages with the verified compiler.
+# Build the official utility packages with the verified compiler. Reuse only
+# tools whose platform, compiler, upstream revision, recipe and bytes match.
 emulate -LR zsh
 setopt errexit nounset pipefail
-[[ $# == 0 || ( $# == 1 && $1 == --stack ) ]] || { print -u2 'Usage: build-blood-tools [--stack]'; exit 2; }
+umask 077
+backend=host force=no
+for arg do
+  case $arg in
+    --stack) backend=stack ;;
+    --force) force=yes ;;
+    *) print -u2 'Usage: build-blood-tools [--stack] [--force]'; exit 2 ;;
+  esac
+done
+if [[ $backend == stack && "$(uname -sm)" != (Darwin\ arm64|Linux\ x86_64) ]]; then
+  print -u2 'No Thorn sysroot for this target. Use bin/build-blood-tools without --stack.'
+  exit 1
+fi
 root="${0:A:h:h}"
 rev=c3b7430d145ebedb7248e0b92a86780d14c8c211
 [[ "$(blood --version)" == 'blood 0.0.28 '* ]] || { print -u2 'Requires Blood 0.0.28'; exit 1; }
-[[ ! -L "$root/.build" && ! -L "$root/.build/blood-bin" ]] || exit 1
-mkdir -p "$root/.build/blood-bin"
-rm -f -- "$root/.build/blood-bin/.blood-version"
+if [[ -n ${BLOOD_SOURCE:-} ]]; then
+  repo=${BLOOD_SOURCE:A}
+  [[ "$(git --no-replace-objects -C "$repo" rev-parse HEAD)" == "$rev" ]] ||
+    { print -u2 'Unexpected Blood source revision'; exit 1; }
+fi
+cd "$root"
+dest="$root/.build/blood-bin"
+zmodload zsh/stat
+typeset -A meta
+for dir in .build "$dest"; do
+  [[ ! -L $dir && ( ! -e $dir || ( -d $dir && -O $dir ) ) ]] || exit 1
+  mkdir -p "$dir"
+  zstat -H meta "$dir"
+  (( (meta[mode] & 8#22) == 0 )) || { print -u2 "Unsafe build directory: $dir"; exit 1; }
+done
+[[ ! -L .build/utilities.lock && ( ! -e .build/utilities.lock ||
+   ( -f .build/utilities.lock && -O .build/utilities.lock ) ) ]] || exit 1
+zmodload zsh/system
+: >> .build/utilities.lock
+zsystem flock -t 0 -f lockfd .build/utilities.lock ||
+  { print -u2 'Another utility build is running.'; exit 1; }
+apps=(blood-tools bgrep bfd bdu bjq bawk2 bdiff bsort bcsv btoml bpm bbat bfzf bsed bwc bmd bhash bbench bsqlite blood-sd blood-loc)
+names=("${apps[@]/bawk2/bawk}")
+# A current local set still has to pass executable and behavior checks.
+verify() {
+  local dir=$1 name
+  for name in "${names[@]}"; do "$dir/$name" --version >/dev/null; done
+  PATH="$dir:$PATH" bash "$root/environments/verify-blood-cli.sh"
+}
+cache=(python3 -I -B "$root/lib/tool_cache.py")
+key=$("${cache[@]}" key "$backend")
+plan=$("${cache[@]}" stale "$key" "${names[@]}")
+stale=("${(@f)plan}")
+if [[ $force == yes || -n ${BLOOD_STD_STORE:-} ]]; then
+  stale=("${names[@]}")
+elif [[ -z $plan ]]; then
+  verify "$dest"
+  print "All ${#names} utilities current; CLI checks passed."
+  exit 0
+fi
 work="$(mktemp -d "$root/.build/utilities.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
-repo="${BLOOD_SOURCE:-$work/upstream}"
 if [[ -z "${BLOOD_SOURCE:-}" ]]; then
+  repo="$work/upstream"
   git -c advice.detachedHead=false clone --quiet --depth=1 --branch v0.0.28 https://github.com/anomalyco/blood.git "$repo"
 fi
-[[ "$(git -C "$repo" rev-parse HEAD)" == "$rev" ]] || { print -u2 'Unexpected Blood source revision'; exit 1; }
-apps=(blood-tools bgrep bfd bdu bjq bawk2 bdiff bsort bcsv btoml bpm bbat bfzf bsed bwc bmd bhash bbench bsqlite blood-sd blood-loc)
+[[ "$(git --no-replace-objects -C "$repo" rev-parse HEAD)" == "$rev" ]] ||
+  { print -u2 'Unexpected Blood source revision'; exit 1; }
 archive_paths=()
 for app in "${apps[@]}"; do archive_paths+=("apps/$app"); done
 git --no-replace-objects -C "$repo" archive "$rev" "${archive_paths[@]}" pkg | tar -xf - -C "$work"
-if [[ ${1:-} == --stack ]]; then
-  cd "$root"
+if [[ $backend == stack ]]; then
   [[ ! -L .build/inputs ]] || exit 1
   mkdir -p .build/inputs
   stage="$root/.build/inputs/tools"
@@ -30,26 +79,33 @@ if [[ ${1:-} == --stack ]]; then
   mv "$work/apps" "$work/pkg" "$stage/"
   print 'Workspace { members: ["apps/*", "pkg/**"], toolchain: "0.0.28" }' > "$stage/workspace.blood"
   out="$(thorn build tools.js)"
-  for app in "${apps[@]}"; do
-    name="${app/bawk2/bawk}"
+  for name in "${names[@]}"; do
     cp "$out/bin/$name" "$work/$name"
     chmod 755 "$work/$name"
   done
-  PATH="$work:$PATH" bash "$root/environments/verify-blood-cli.sh"
-  for app in "${apps[@]}"; do name="${app/bawk2/bawk}"; mv -f "$work/$name" "$root/.build/blood-bin/$name"; done
-  print 0.0.28 > "$root/.build/blood-bin/.blood-version"
-  exit 0
+  stale=("${names[@]}")
+else
+  cd "$work"
+  print 'Workspace { members: ["apps/*", "pkg/**"], toolchain: "0.0.28" }' >workspace.blood
+  for app in "${apps[@]}"; do
+    name="${app/bawk2/bawk}"
+    if (( ! ${stale[(Ie)$name]} )); then
+      cp "$dest/$name" "$work/$name"
+      continue
+    fi
+    entry="${app//-/_}"
+    [[ $app != bsqlite ]] || entry=bsqlitecli
+    print "BUILD $name"
+    blood build "$entry.main" --opt 0 -o "$work/$name"
+  done
 fi
-cd "$work"
-print 'Workspace { members: ["apps/*", "pkg/**"], toolchain: "0.0.28" }' >workspace.blood
-for app in "${apps[@]}"; do
-  name="$app"
-  if [[ "$app" == bawk2 ]]; then name=bawk; fi
-  entry="${app//-/_}"
-  [[ "$app" != bsqlite ]] || entry=bsqlitecli
-  blood build "$entry.main" --opt 0 -o "$work/$name"
-  "$work/$name" --version
-done
-PATH="$work:$PATH" bash "$root/environments/verify-blood-cli.sh"
-for app in "${apps[@]}"; do name="${app/bawk2/bawk}"; mv -f "$work/$name" "$root/.build/blood-bin/$name"; done
-print 0.0.28 > "$root/.build/blood-bin/.blood-version"
+verify "$work"
+cd "$root"
+[[ "$key" == "$("${cache[@]}" key "$backend")" ]] ||
+  { print -u2 'Build inputs changed. Retry.'; exit 1; }
+# Never remove a working version marker before the new set passes its tests.
+print 0.0.28 > "$work/.blood-version"
+"${cache[@]}" save "$key" "$work" "${names[@]}"
+for name in "${stale[@]}"; do mv -f "$work/$name" "$dest/$name"; done
+mv -f "$work/.blood-version" "$dest/.blood-version"
+mv -f "$work/receipt" .build/utilities.json
