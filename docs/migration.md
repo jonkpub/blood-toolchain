@@ -40,3 +40,23 @@ write job checks the file allowlist and `dev` base before proposing a PR.
 If a compatibility or sandbox gate fails, preserve the failed evidence and
 keep the current pin. Never relax the sandbox on a developer host to make
 a test pass.
+
+
+## Managed compiler resolution
+
+The explicit `--resolve-managed` / `with-blood --managed` interface in the
+README is read-only and distinct from release discovery, profile setup and
+candidate migration. Its canonical path contract is
+`$HOME/.local/opt/workstation/toolchains/blood/VERSION/linux-x86_64-glibc/ARCHIVE_SHA256/`.
+The existing common schema-2 authority owns root and persisted lock
+identity, boot/mount, active/previous record and exact per-archive admission
+ledger. It is not created, repaired or re-admitted by this provider mode.
+A resolver result conveys only the exact archive-derived identity and
+paths, not a lease. Do not create independent store locks/caps in either
+repository. Future managed launch must obtain the common governor lease,
+use absolute resolved compiler and matching `BLOOD_STD_STORE`, explicit
+external `BLOOD_CACHE_DIR`, distinct mutable per-workspace/build-input
+`BLOOD_DB` or `--db`, verified shared object/package caches and private
+scratch/TMPDIR. Never share one mutable DB across independent projects.
+Keep all existing user-managed stores and legacy setup unchanged until
+their own reviewed migration gates pass.
