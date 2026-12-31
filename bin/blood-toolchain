@@ -2,8 +2,16 @@
 # Explicit provider for the optional workstation integration.
 emulate -LR zsh
 setopt errexit nounset pipefail
+# Managed resolution is read-only; fail unsupported hosts before resolving paths.
+if [[ ${1:-} == --resolve-managed ]]; then
+  [[ $OSTYPE == linux* && $CPUTYPE == x86_64 ]] || { print -u2 'Managed Blood resolution held on unsupported host'; exit 1; }
+  shift
+  [[ $# == 4 && $1 == --version && $3 == --archive ]] || { print -u2 'Usage: blood-toolchain --resolve-managed --version VERSION --archive ABSOLUTE_ARCHIVE'; exit 2; }
+  root=${0:A:h:h}
+  exec /usr/bin/python3 -I -B -c 'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module("managed_blood",run_name="__main__")' "$root/lib" "$@"
+fi
 root=${0:A:h:h}
-[[ $# == 1 ]] || { print -u2 'Usage: blood-toolchain --report|--build-tools|--shell'; exit 2; }
+[[ $# == 1 ]] || { print -u2 'Usage: blood-toolchain --report|--build-tools|--shell|--resolve-managed --version VERSION --archive ABSOLUTE_ARCHIVE'; exit 2; }
 case $1 in
   --shell) print -r -- "$root/shell" ;;
   --report) exec /bin/bash "$root/shell/blood.sh" --report "$root/shell" ;;

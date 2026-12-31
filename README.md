@@ -21,6 +21,49 @@ Preview is the default. Installation reuses a matching `blood` or downloads a ch
 - `blood-reconcile --refresh` writes a managed, private `~/.local/share/workstation/BLOOD_CONTEXT.md`. An unrelated file is preserved. Existing workstation installations use this path.
 - `blood-reconcile --project "$PWD"` reads committed root manifests and optional `.blood-version` metadata on admitted Linux checkouts. A missing or contradictory pin remains unknown. macOS project inspection is held to avoid cloud hydration.
 
+## Resolve an already admitted shared compiler (opt-in, read-only)
+
+The experimental resolver is separate from the legacy installer. It supports
+Linux x86-64 glibc only and requires an **already initialized, reviewed
+schema-2 shared storage authority** under
+`$HOME/.local/opt/workstation`, including the exact compiler admission
+ledger and installed tree. Existing setup does not initialize this
+authority. Do not create a marker or ledger manually to bypass admission.
+
+```sh
+blood-toolchain --resolve-managed --version 0.0.28 --archive /private/blood-0.0.28-linux-x86_64.tar.gz
+bin/with-blood --managed --version 0.0.28 --archive /private/blood-0.0.28-linux-x86_64.tar.gz
+```
+
+Both commands have identical, resolver-only behavior: they output one
+JSON observation (schema 1), with version/platform, archive and manifest
+SHA-256, exact compiler, version-matched std-store and shipped skill paths,
+and `execution_lease: false`. They do **not** execute a command, create an
+authority, install or download anything, or change global PATH, skills,
+services, caches or generations. Extra arguments are rejected; managed
+failure never falls back to the default PATH or downloader. The existing
+non-managed wrapper and profile installer are unchanged.
+
+Supply the exact independently authenticated official release archive,
+outside the managed compiler tree. It must match the reviewed provider's
+`core/SHA256SUMS` pin. The resolver re-derives its full bounded normalized
+manifest, compares the admission ledger and the installed bytes/modes,
+and verifies the private root/lock, boot/mount identity and packaged skill
+under a cooperating shared lock. Unknown files are not read. A failed
+identity, unexpected file, nested mount, interrupted compiler stage,
+unavailable lock, unknown pin or mismatched receipt holds the request.
+No archive is copied or retained by the resolver; absent a trusted local
+archive, it holds instead of trusting a mutable manifest or fetching one.
+
+The result is a **point-in-time observation**, not a process-lifetime
+lease, hard cache quota, or security boundary against hostile same-UID
+code. The shared lock is released before the result is returned. A caller
+must not treat it as permission to launch long-lived builds or services
+until the shared governor and launch lease are integrated. The standalone
+workstation should consume this provider protocol rather than duplicate
+archive validation or install another compiler. Darwin/ARM64, managed
+activation/recovery, and current installed-service migration remain held.
+
 ## Add the utilities
 
 ```sh
