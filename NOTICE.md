@@ -8,5 +8,6 @@ Original contributions are [MIT licensed](LICENSE).
 and the CLI utility sources. The full Linux profile also downloads
 [Thorn](https://github.com/anomalyco/thorn) and [Casket](https://github.com/anomalyco/casket).
 Debian system packages referenced by the build recipes retain their respective licenses.
-No compiler, upstream source tree or prebuilt utility is included. Retain the licenses
-and notices of the specific inputs when redistributing builds.
+The Git checkout contains the build recipes. Native packages also include the
+compiled utilities and the selected release's notices under `.build/blood-notices/`.
+Keep those notices with redistributed builds.

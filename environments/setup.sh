@@ -102,9 +102,8 @@ export PATH="$compiler_dir:$store/thorn:$store/casket:$root/.build/blood-bin:$de
 blood --version; thorn --version; sqlite3 --version
 cd "$root"
 bin/build-core
-# Rebuild all utilities, not only if one is missing, on a partial previous install.
-missing=no; for tool in blood-tools bgrep bfd bdu bjq bawk bdiff bsort bcsv btoml bpm bbat bfzf bsed bwc bmd bhash bbench bsqlite blood-sd blood-loc; do if [[ ! -x "$root/.build/blood-bin/$tool" ]] || ! "$root/.build/blood-bin/$tool" --version >/dev/null; then missing=yes; fi; done
-[[ "$missing" == no && -f "$root/.build/blood-bin/.blood-version" && $(cat "$root/.build/blood-bin/.blood-version") == 0.0.28 ]] || bin/build-blood-tools
+# Check the pinned recipe and each executable before using or repairing it.
+bin/build-blood-tools
 # Commit the compiler/skill activation only after the candidate native builds.
 if [[ -n "$pending_previous" ]]; then
   [[ ! -L "$store/blood" && -z $(find "$store/blood" -type l -print -quit) ]] && diff -qr "$store/blood" "$work/old-reference" >/dev/null || die 'Blood runtime changed while candidate built'
