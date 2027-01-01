@@ -146,7 +146,9 @@ def hash_fd(fd, size, deadline):
     return h.hexdigest()
 
 
-def archive_manifest(archive, version, expected_name, archive_sha, deadline, *, host=LinuxArchive):
+@contextlib.contextmanager
+def checked_archive(archive, expected_name, archive_sha, deadline, *, host=LinuxArchive):
+    """Pin the archive descriptor across either full expansion or indexed lookup."""
     require(archive.name == expected_name, "wrong pinned archive filename")
     host.check_input(archive.parent, archive.name)
     with private.directory(str(archive.parent)) as parent, private.regular(parent, archive.name) as fd:
@@ -155,6 +157,13 @@ def archive_manifest(archive, version, expected_name, archive_sha, deadline, *, 
         require(hash_fd(fd, st.st_size, deadline) == archive_sha,
                 "archive digest does not match provider pin")
         os.lseek(fd, 0, os.SEEK_SET)
+        yield fd
+        private.unchanged(fd, parent, archive.name)
+        require(storage.signature(os.fstat(fd)) == storage.signature(st), "archive changed")
+
+
+def archive_manifest(archive, version, expected_name, archive_sha, deadline, *, host=LinuxArchive):
+    with checked_archive(archive, expected_name, archive_sha, deadline, host=host) as fd:
         files, seen, directories, total = {}, {}, set(), 0
         with os.fdopen(os.dup(fd), "rb") as stream, tarfile.open(fileobj=stream, mode="r:gz") as tar:
             for member in tar:
@@ -183,8 +192,6 @@ def archive_manifest(archive, version, expected_name, archive_sha, deadline, *, 
                         remaining -= len(chunk)
                 files[name] = dict(path=name, sha256=h.hexdigest(), size=member.size,
                                    mode=0o755 if member.mode & 0o100 else 0o644)
-        private.unchanged(fd, parent, archive.name)
-        require(storage.signature(os.fstat(fd)) == storage.signature(st), "archive changed")
     expected_dirs = set()
     for name in files:
         parts = name.split("/")

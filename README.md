@@ -91,6 +91,27 @@ read-only tree when possible. Noncooperating writers can still race a
 command; a failed postcheck invalidates the result. Keep the prior compiler
 and archive for rollback. No managed generation is admitted or activated.
 
+Repeated launches can skip decompression with an optional private index.
+For the macOS arm64 0.0.28 archive, generate it once in a **new** private
+directory outside the compiler tree. Both paths must be absolute.
+
+```sh
+archive="$archives/blood-0.0.28-macos-arm64.tar.gz"
+index_dir=$(mktemp -d "$archives/index.XXXXXXXX") || exit 1
+(umask 077; bin/with-blood --verified --version 0.0.28 --archive "$archive" \
+  --print-index > "$index_dir/manifest.json") || exit 1
+bin/with-blood --verified --version 0.0.28 --archive "$archive" \
+  --index "$index_dir/manifest.json" --toolchain "$HOME/.blood/toolchains/v0.0.28" \
+  -- bin/build-core
+```
+
+`--print-index` reads the full pinned archive, prints canonical JSON and
+exits. `--index` still hashes the archive, checks a separate provider pin
+for the exact index bytes, and verifies the complete compiler tree before
+and after execution. An invalid index or missing index pin stops the
+launch. Omit `--index` to use full archive expansion, including on new
+releases until their index digests are reviewed.
+
 For memory admission, queueing and disposable caches, prefix the entire
 command with a compatible Workstation `workspace run --` invocation. For a
 synthetic HOME resolve the absolute archive and toolchain arguments in the
