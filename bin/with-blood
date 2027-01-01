@@ -3,6 +3,20 @@
 # release archive; each build extracts a private copy and removes it on exit.
 emulate -LR zsh
 setopt errexit nounset pipefail
+if [[ ${1:-} == --verified ]]; then
+  [[ $OSTYPE == darwin* && $CPUTYPE == arm64 ]] || { print -u2 'Verified launch requires Apple Silicon.'; exit 1; }
+  shift
+  exec python3 -I -S -B -c '
+import ctypes, os, sys
+lib = ctypes.CDLL(None)
+if lib.setiopolicy_np(3, 0, 1) or lib.getiopolicy_np(3, 0) != 1:
+    sys.exit("Verified Blood launch held: no verified no-materialization policy.")
+root = os.path.dirname(os.path.dirname(os.path.realpath(sys.argv.pop(1))))
+sys.path.insert(0, os.path.join(root, "lib"))
+import verified_blood
+sys.exit(verified_blood.main(sys.argv[1:]))
+' "$0" "$@"
+fi
 # Explicit managed mode resolves only. Never fall through to PATH/download/exec.
 if [[ ${1:-} == --managed ]]; then
   [[ $OSTYPE == linux* && $CPUTYPE == x86_64 ]] || { print -u2 'Managed Blood resolution held on unsupported host'; exit 1; }

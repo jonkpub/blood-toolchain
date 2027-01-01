@@ -66,6 +66,38 @@ workstation should consume this provider protocol rather than duplicate
 archive validation or install another compiler. Darwin/ARM64, managed
 activation/recovery, and current installed-service migration remain held.
 
+## Run with a verified existing compiler on Apple Silicon
+
+For a foreground build, pass a **local official archive** and an existing
+external compiler tree. The version and archive must match `core/SHA256SUMS`
+and the project's pin. The wrapper never installs, extracts, downloads or
+changes the compiler. There is no fallback to PATH on verification failure.
+
+```sh
+bin/with-blood --verified --version 0.0.28 \
+  --archive "$archives/blood-0.0.28-macos-arm64.tar.gz" \
+  --toolchain "$HOME/.blood/toolchains/v0.0.28" -- bin/build-core
+```
+
+Use absolute, canonical, owner-controlled paths on local APFS. The resolver
+reuses the archive verifier above, checking every installed file, the paired
+std-store, and the shipped skill. It accepts the normalized release modes
+or their owner-read-only forms. It holds a shared `flock` on the compiler
+directory across the command, exports the exact compiler first on PATH,
+sets `BLOOD_TOOLCHAIN=local` and the matching `BLOOD_STD_STORE`, and checks
+the contents and file identities again on return. A producer replacing
+this tree must take an exclusive lock on the same directory first. Use a
+read-only tree when possible. Noncooperating writers can still race a
+command; a failed postcheck invalidates the result. Keep the prior compiler
+and archive for rollback. No managed generation is admitted or activated.
+
+For memory admission, queueing and disposable caches, prefix the entire
+command with a compatible Workstation `workspace run --` invocation. For a
+synthetic HOME resolve the absolute archive and toolchain arguments in the
+calling shell first. The compiler wrapper itself grants no memory budget,
+does not create a second scheduler, and makes no claim about detached
+descendants. `--managed` remains the read-only Linux query described above.
+
 ## Add the utilities
 
 ```sh
