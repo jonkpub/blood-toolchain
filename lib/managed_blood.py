@@ -75,10 +75,25 @@ def relative(value):
     return parts
 
 
-def bounded_read(parent, name, *, mount, limit=JSON_LIMIT, private_receipt=True):
+class LinuxArchive:
+    platform = "linux-x86_64"
+    platform_id = PLATFORM_ID
+
+    @staticmethod
+    def mount_id(fd):
+        return storage.mount_id(fd)
+
+    @staticmethod
+    def check_input(directory, name):
+        mounts = storage.mount_table()
+        storage.canonical(str(directory), existing=True, mounts=mounts)
+        storage.admitted_mount(directory / name, directory, mounts)
+
+
+def bounded_read(parent, name, *, mount, limit=JSON_LIMIT, private_receipt=True, host=LinuxArchive):
     with private.regular(parent, name) as fd:
         st = os.fstat(fd)
-        require(storage.mount_id(fd) == mount and st.st_size <= limit
+        require(host.mount_id(fd) == mount and st.st_size <= limit
                 and (not private_receipt or not st.st_mode & 0o077),
                 "unsafe or oversized resolver receipt")
         chunks, remaining = [], st.st_size
@@ -94,21 +109,19 @@ def bounded_read(parent, name, *, mount, limit=JSON_LIMIT, private_receipt=True)
         return b"".join(chunks)
 
 
-def pin(version, *, root=ROOT):
+def pin(version, *, root=ROOT, host=LinuxArchive):
     require(type(version) is str and VERSION.fullmatch(version), "invalid Blood version")
     directory = root / "core"
-    mounts = storage.mount_table()
-    storage.canonical(str(directory), existing=True, mounts=mounts)
-    storage.admitted_mount(directory / "SHA256SUMS", directory, mounts)
+    host.check_input(directory, "SHA256SUMS")
     with private.directory(str(directory)) as parent:
-        raw = bounded_read(parent, "SHA256SUMS", mount=storage.mount_id(parent),
-                           limit=65536, private_receipt=False)
+        raw = bounded_read(parent, "SHA256SUMS", mount=host.mount_id(parent),
+                           limit=65536, private_receipt=False, host=host)
     pins = {}
     for line in raw.decode("ascii").splitlines():
         match = re.fullmatch(r"([0-9a-f]{64})  (blood-[0-9]+\.[0-9]+\.[0-9]+-(?:linux-x86_64|linux-arm64|macos-arm64)\.tar\.gz)", line)
         require(match is not None and match[2] not in pins, "invalid provider archive pin")
         pins[match[2]] = match[1]
-    filename = f"blood-{version}-linux-x86_64.tar.gz"
+    filename = f"blood-{version}-{host.platform}.tar.gz"
     require(filename in pins, "requested version/platform not pinned by provider")
     return filename, pins[filename]
 
@@ -133,17 +146,24 @@ def hash_fd(fd, size, deadline):
     return h.hexdigest()
 
 
-def archive_manifest(archive, version, expected_name, archive_sha, deadline):
+@contextlib.contextmanager
+def checked_archive(archive, expected_name, archive_sha, deadline, *, host=LinuxArchive):
+    """Pin the archive descriptor across either full expansion or indexed lookup."""
     require(archive.name == expected_name, "wrong pinned archive filename")
-    mounts = storage.mount_table()
-    storage.canonical(str(archive.parent), existing=True, mounts=mounts)
-    storage.admitted_mount(archive, archive.parent, mounts)
+    host.check_input(archive.parent, archive.name)
     with private.directory(str(archive.parent)) as parent, private.regular(parent, archive.name) as fd:
         st = os.fstat(fd)
-        require(storage.mount_id(fd) == storage.mount_id(parent), "archive mount changed")
+        require(host.mount_id(fd) == host.mount_id(parent), "archive mount changed")
         require(hash_fd(fd, st.st_size, deadline) == archive_sha,
                 "archive digest does not match provider pin")
         os.lseek(fd, 0, os.SEEK_SET)
+        yield fd
+        private.unchanged(fd, parent, archive.name)
+        require(storage.signature(os.fstat(fd)) == storage.signature(st), "archive changed")
+
+
+def archive_manifest(archive, version, expected_name, archive_sha, deadline, *, host=LinuxArchive):
+    with checked_archive(archive, expected_name, archive_sha, deadline, host=host) as fd:
         files, seen, directories, total = {}, {}, set(), 0
         with os.fdopen(os.dup(fd), "rb") as stream, tarfile.open(fileobj=stream, mode="r:gz") as tar:
             for member in tar:
@@ -172,8 +192,6 @@ def archive_manifest(archive, version, expected_name, archive_sha, deadline):
                         remaining -= len(chunk)
                 files[name] = dict(path=name, sha256=h.hexdigest(), size=member.size,
                                    mode=0o755 if member.mode & 0o100 else 0o644)
-        private.unchanged(fd, parent, archive.name)
-        require(storage.signature(os.fstat(fd)) == storage.signature(st), "archive changed")
     expected_dirs = set()
     for name in files:
         parts = name.split("/")
@@ -189,7 +207,7 @@ def archive_manifest(archive, version, expected_name, archive_sha, deadline):
             "archive compiler not executable")
     require(files["share/skill/.version"]["size"] <= 64, "oversized archive skill identity")
     manifest = dict(schema=1, name="blood", version=version, archive_sha256=archive_sha,
-                    platform=PLATFORM_ID, files=sorted(files.values(), key=lambda item: item["path"]))
+                    platform=host.platform_id, files=sorted(files.values(), key=lambda item: item["path"]))
     return manifest, files, expected_dirs
 
 
@@ -220,7 +238,7 @@ def lock_binding(fd):
 
 
 @contextlib.contextmanager
-def descend(parent, parts, mount):
+def descend(parent, parts, mount, *, host=LinuxArchive):
     fd = os.dup(parent)
     try:
         for name in parts:
@@ -228,30 +246,32 @@ def descend(parent, parts, mount):
             os.close(fd)
             fd = child
             private.verify_dir(fd, destination=True)
-            require(storage.mount_id(fd) == mount, "managed directory mount changed")
+            require(host.mount_id(fd) == mount, "managed directory mount changed")
         yield fd
     finally:
         os.close(fd)
 
 
-def verify_tree(parent, files, dirs, mount, deadline, version, manifest_bytes):
+def verify_tree(parent, files, dirs, mount, deadline, version, manifest_bytes, *, host=LinuxArchive):
     seen = set()
+    identities = {}
     directory_count = 0
     def walk(fd, prefix=""):
         nonlocal directory_count
         before = storage.signature(os.fstat(fd))
+        identities[prefix] = before
         with os.scandir(fd) as entries:
             for entry in entries:
                 deadline.check()
                 name = prefix + entry.name
-                if not prefix and name == "toolchain.json":
+                if manifest_bytes is not None and not prefix and name == "toolchain.json":
                     require(bounded_read(fd, name, mount=mount) == manifest_bytes,
                             "installed manifest differs from authenticated archive")
                     seen.add(name)
                 elif name in dirs:
                     directory_count += 1
                     require(directory_count <= MAX_FILES, "tree directory limit")
-                    with descend(fd, [entry.name], mount) as child:
+                    with descend(fd, [entry.name], mount, host=host) as child:
                         identity = private.identity(os.fstat(child))
                         walk(child, name + "/")
                         require(private.identity(os.stat(entry.name, dir_fd=fd, follow_symlinks=False))
@@ -260,24 +280,30 @@ def verify_tree(parent, files, dirs, mount, deadline, version, manifest_bytes):
                     expected = files[name]
                     with private.regular(fd, entry.name) as item:
                         st = os.fstat(item)
-                        require(storage.mount_id(item) == mount
-                                and stat.S_IMODE(st.st_mode) == expected["mode"]
+                        modes = {expected["mode"]}
+                        if manifest_bytes is None:
+                            modes.add(expected["mode"] & ~0o222)
+                        require(host.mount_id(item) == mount
+                                and stat.S_IMODE(st.st_mode) in modes
                                 and st.st_size == expected["size"], "managed file metadata mismatch")
                         require(hash_fd(item, st.st_size, deadline) == expected["sha256"],
                                 "managed file bytes differ from authenticated archive")
                         private.unchanged(item, fd, entry.name)
                         require(storage.signature(os.fstat(item)) == storage.signature(st),
                                 "managed file changed while verifying")
+                        identities[name] = storage.signature(st)
                     seen.add(name)
                 else:
                     # Never read unknown entry contents, even a regular file.
                     raise ValueError("unknown entry in managed compiler tree")
         require(storage.signature(os.fstat(fd)) == before, "managed directory changed while verifying")
     walk(parent)
-    require(seen == set(files) | {"toolchain.json"}, "missing managed compiler file or manifest")
-    with descend(parent, ["share", "skill"], mount) as skill:
-        raw = bounded_read(skill, ".version", mount=mount, limit=64, private_receipt=False)
+    required = set(files) if manifest_bytes is None else set(files) | {"toolchain.json"}
+    require(seen == required, "missing managed compiler file or manifest")
+    with descend(parent, ["share", "skill"], mount, host=host) as skill:
+        raw = bounded_read(skill, ".version", mount=mount, limit=64, private_receipt=False, host=host)
         require(raw.decode("ascii").strip() == version, "packaged skill version mismatch")
+    return identities
 
 
 def authority(parent, root, held, identity, marker):

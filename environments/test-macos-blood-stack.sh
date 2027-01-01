@@ -20,6 +20,7 @@ trap cleanup EXIT
 export HOME="$work/home"
 mkdir "$HOME"
 export XDG_CACHE_HOME="$HOME/.cache" XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
+python3 -m unittest discover -s environments -p test_verified_blood.py
 fetch(){
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$1" -o "$work/$3"
   (cd "$work" && printf '%s  %s\n' "$2" "$3" | shasum -a 256 -c -)
